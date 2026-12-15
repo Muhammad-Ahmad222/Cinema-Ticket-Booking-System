@@ -4,6 +4,8 @@
 #include <iomanip>
 #include <limits>
 #include <cctype>
+#include <fstream>
+#include <sstream>
 using namespace std;
 
 // ================= SEAT BASE CLASS =================
@@ -350,6 +352,28 @@ public:
         return refund;
     }
 
+    // Save one booking record in a text file.
+    void saveToFile(ofstream& file) {
+        file << bookingId << "|" << customerName << "|" << phone << "|"
+             << show->getShowId() << "|" << ticketCount << "|";
+
+        for (int i = 0; i < ticketCount; i++) {
+            file << selectedSeats[i]->getLabel();
+            if (i < ticketCount - 1) file << ",";
+        }
+
+        file << "|" << active << endl;
+    }
+
+    // Restore a cancelled booking without printing messages.
+    void restoreCancelled() {
+        for (int i = 0; i < ticketCount; i++) {
+            selectedSeats[i]->releaseSeat();
+        }
+        active = false;
+        refund = total * 90 / 100;
+    }
+
     void printTicket() {
         cout << "\n====================================\n";
         cout << "       CINEMA BOOKING TICKET\n";
@@ -417,6 +441,124 @@ private:
     int nextBookingId;
     string adminPassword;
 
+    // Name must contain English letters and spaces only.
+    bool isValidName(string name) {
+        bool hasLetter = false;
+
+        if (name.empty()) return false;
+
+        for (int i = 0; i < name.length(); i++) {
+            unsigned char ch = name[i];
+
+            if (isalpha(ch)) {
+                hasLetter = true;
+            }
+            else if (ch != ' ') {
+                return false;
+            }
+        }
+
+        return hasLetter;
+    }
+
+    // Phone number must contain exactly 11 digits.
+    bool isValidPhone(string phone) {
+        if (phone.length() != 11) return false;
+
+        for (int i = 0; i < phone.length(); i++) {
+            if (!isdigit((unsigned char)phone[i])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Rewrite all bookings so new and cancelled bookings are both saved.
+    void saveBookings() {
+        ofstream file("bookings.txt");
+
+        if (!file) {
+            cout << "Error: Could not save bookings to file!\n";
+            return;
+        }
+
+        for (int i = 0; i < bookingCount; i++) {
+            bookings[i].saveToFile(file);
+        }
+
+        file.close();
+    }
+
+    // Load previous bookings when the program starts.
+    void loadBookings() {
+        ifstream file("bookings.txt");
+
+        if (!file) return; // First run: file does not exist yet.
+
+        string line;
+
+        while (getline(file, line) && bookingCount < 100) {
+            stringstream ss(line);
+            string idText, name, phone, showText, countText, labelsText, activeText;
+
+            if (!getline(ss, idText, '|') ||
+                !getline(ss, name, '|') ||
+                !getline(ss, phone, '|') ||
+                !getline(ss, showText, '|') ||
+                !getline(ss, countText, '|') ||
+                !getline(ss, labelsText, '|') ||
+                !getline(ss, activeText)) {
+                continue;
+            }
+
+            int id = atoi(idText.c_str());
+            int showId = atoi(showText.c_str());
+            int count = atoi(countText.c_str());
+
+            if (showId < 1 || showId > 5 || count < 1 || count > 20) {
+                continue;
+            }
+
+            Seat* chosen[20];
+            stringstream seatStream(labelsText);
+            string label;
+            bool validRecord = true;
+
+            for (int i = 0; i < count; i++) {
+                if (!getline(seatStream, label, ',')) {
+                    validRecord = false;
+                    break;
+                }
+
+                chosen[i] = shows[showId - 1].findSeat(label);
+
+                if (chosen[i] == NULL || chosen[i]->isBooked()) {
+                    validRecord = false;
+                    break;
+                }
+            }
+
+            if (!validRecord) continue;
+
+            bookings[bookingCount].createBooking(
+                id, name, phone, &shows[showId - 1], chosen, count
+            );
+
+            if (activeText == "0") {
+                bookings[bookingCount].restoreCancelled();
+            }
+
+            bookingCount++;
+
+            if (id >= nextBookingId) {
+                nextBookingId = id + 1;
+            }
+        }
+
+        file.close();
+    }
+
 public:
 
     CinemaSystem() {
@@ -439,6 +581,9 @@ public:
         shows[2].setShow(3, &movies[2], "Hall 3", "06:00 PM");
         shows[3].setShow(4, &movies[3], "Hall 4", "08:00 PM");
         shows[4].setShow(5, &movies[4], "Hall 5", "10:00 PM");
+
+        // Restore saved bookings from the previous program run.
+        loadBookings();
     }
 
     void viewMovies() {
@@ -525,11 +670,31 @@ public:
 
         string name, phone;
 
-        cout << "Enter Customer Name: ";
-        cin >> name;
+        cin.ignore(numeric_limits<streamsize>::max(), '\n');
 
-        cout << "Enter Phone Number: ";
-        cin >> phone;
+        // Keep asking until the customer enters a valid English name.
+        while (true) {
+            cout << "Enter Customer Name (English letters only): ";
+            getline(cin, name);
+
+            if (isValidName(name)) {
+                break;
+            }
+
+            cout << "Invalid name! Use English letters and spaces only.\n";
+        }
+
+        // Keep asking until the customer enters exactly 11 digits.
+        while (true) {
+            cout << "Enter Phone Number (11 digits): ";
+            getline(cin, phone);
+
+            if (isValidPhone(phone)) {
+                break;
+            }
+
+            cout << "Invalid phone number! Enter exactly 11 digits.\n";
+        }
 
         s->displaySeatMap();
 
@@ -606,6 +771,9 @@ public:
 
         bookingCount++;
         nextBookingId++;
+
+        saveBookings();
+        cout << "Booking data saved in bookings.txt\n";
     }
 
     void viewBooking() {
@@ -649,6 +817,9 @@ public:
 
                 bookings[i].printTicket();
                 bookings[i].cancelBooking();
+
+                saveBookings();
+                cout << "Updated booking data saved in bookings.txt\n";
 
                 return;
             }
